@@ -48,11 +48,11 @@ inputs:
     default: 'true'
 outputs:
   unit_test_results:
-    description: "Log file containing scene tests results"
-    value: ${{ steps.set-env-vars.outputs.scene_test_results_path }}
+    description: "Directory containing unit tests results"
+    value: ${{ steps.set-env-vars.outputs.unit_test_results_path }}
   unit_test_results_path:
-    description: "Log file containing scene tests results"
-    value: ${{ steps.set-env-vars.outputs.scene_test_results_path }}
+    description: "Directory containing unit tests results"
+    value: ${{ steps.set-env-vars.outputs.unit_test_results_path }}
   scene_test_results:
     description: "Log file containing scene tests results"
     value: ${{ steps.set-env-vars.outputs.scene_test_results_path }}
@@ -87,6 +87,7 @@ runs:
         path: Regression
 
     - name: Setup environement for tests
+      id: set-env-vars
       shell: bash
       run: |
 
@@ -136,6 +137,10 @@ runs:
         echo "OUTPUT_DIR=$OUTPUT_DIR" >> $GITHUB_ENV
         echo "OUTPUT_DIR_FOR_GTEST=$OUTPUT_DIR_FOR_GTEST" >> $GITHUB_ENV
         echo "SOFA_ROOT=$SOFA_ROOT" >> $GITHUB_ENV
+
+        echo "unit_test_results_path=$OUTPUT_DIR/unit" >> $GITHUB_OUTPUT
+        echo "scene_test_results_path=$OUTPUT_DIR/scene" >> $GITHUB_OUTPUT
+        echo "regression_test_results_path=$OUTPUT_DIR/regression" >> $GITHUB_OUTPUT
 
         ##Install Regression release
         #mkdir -p "${{ runner.temp }}/regression_tmp"
@@ -283,6 +288,8 @@ runs:
     - name: Summarize tests results
       shell: bash
       run: |
+        bold=$'\033[1m'
+        normal=$'\033[0m'
         if [[  "${{ steps.unit-tests-step.outcome }}" == "failure" ||    "${{ steps.scene-tests-step.outcome }}" == "failure" ||    "${{ steps.regression-tests-step.outcome }}" == "failure" ]] &&
            [[ -f "${{ env.OUTPUT_DIR }}/unit/summary.txt"          && -f "${{ env.OUTPUT_DIR }}/scene/summary.txt"            && -f "${{ env.OUTPUT_DIR }}/regression/summary.txt"  ]]; then
           echo "❌ Tests have resulted in : "
@@ -316,6 +323,6 @@ runs:
         else
           echo "✅ Tests where successful : "
           echo ""
-          python3 $CI_DIR/scripts/generate-tests-table.py "$OUTPUT_DIR/"
+          python3 $CI_DIR/scripts/tests/generate-tests-table.py "$OUTPUT_DIR/"
           echo ""
         fi
