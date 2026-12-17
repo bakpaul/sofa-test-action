@@ -70,20 +70,123 @@ runs:
   using: "composite"
   steps:
 
+    - name: Resolve ci repository and branch
+      if: inputs.ci_dir == ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        ci_repo="sofa-framework/ci"
+        ci_branch="master"
+
+        # Defaults are always exported, so an early return leaves them set
+        echo "CI_REPO=${ci_repo}" >> $GITHUB_ENV
+        echo "CI_BRANCH=${ci_branch}" >> $GITHUB_ENV
+
+        # --- Find the PR that triggered the workflow (if any) ---
+        pr_number=""
+        if [ -f "$GITHUB_EVENT_PATH" ]; then
+            pr_number=$(jq -r '.pull_request.number // (if .issue.pull_request then .issue.number else empty end) // empty' "$GITHUB_EVENT_PATH")
+        fi
+        if [ -z "$pr_number" ] && [[ "$GITHUB_REF" =~ ^refs/pull/([0-9]+)/ ]]; then
+            pr_number="${BASH_REMATCH[1]}"
+        fi
+
+        # --- Not a PR (e.g. a push to a branch): keep the defaults ---
+        if [ -z "$pr_number" ]; then
+            echo "Not a pull request event, using ci from ${ci_repo}, branch ${ci_branch}"
+            exit 0
+        fi
+
+        pr_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/${pr_number}"
+        api_path="repos/${GITHUB_REPOSITORY}/pulls/${pr_number}"
+        echo "Triggered by ${pr_url}"
+
+        # --- Look for a ci PR to use instead of the default ---
+        if [[ "$GITHUB_REPOSITORY" =~ ^[^/]+/ci$ ]]; then
+            ci_pr_url="$pr_url"
+        else
+            ci_pr_url=$(gh api "$api_path" --jq .body \
+                        | grep -oE '\[ci-depends-on https://github.com/[^/]+/ci/pull/[0-9]+\]' | head -1 \
+                        | grep -oE 'https://github.com/[^]]+' || true)
+        fi
+
+        if [ -n "$ci_pr_url" ]; then
+            ci_api_path=$(echo "$ci_pr_url" | sed -E 's#https://github.com/([^/]+)/([^/]+)/pull/([0-9]+)#repos/\1/\2/pulls/\3#')
+            ci_repo=$(gh api "$ci_api_path" --jq .head.repo.full_name)
+            ci_branch=$(gh api "$ci_api_path" --jq .head.ref)
+
+            # Override the defaults exported above (the last value written wins)
+            echo "CI_REPO=${ci_repo}" >> $GITHUB_ENV
+            echo "CI_BRANCH=${ci_branch}" >> $GITHUB_ENV
+        fi
+        echo "Using ci from ${ci_repo}, branch ${ci_branch}"
+
     - name: Clone missing CI plugin
       uses: actions/checkout@v4
       if: inputs.ci_dir == ''
       with:
-        repository: 'sofa-framework/ci'
-        ref: 'master'
+        repository: ${{ env.CI_REPO }}
+        ref: ${{ env.CI_BRANCH }}
         path: ci
+
+    - name: Resolve Regression repository and branch
+      if: inputs.regression_dir == ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        regression_repo="sofa-framework/Regression"
+        regression_branch="master"
+
+        # Defaults are always exported, so an early return leaves them set
+        echo "REGRESSION_REPO=${regression_repo}" >> $GITHUB_ENV
+        echo "REGRESSION_BRANCH=${regression_branch}" >> $GITHUB_ENV
+
+        # --- Find the PR that triggered the workflow (if any) ---
+        pr_number=""
+        if [ -f "$GITHUB_EVENT_PATH" ]; then
+            pr_number=$(jq -r '.pull_request.number // (if .issue.pull_request then .issue.number else empty end) // empty' "$GITHUB_EVENT_PATH")
+        fi
+        if [ -z "$pr_number" ] && [[ "$GITHUB_REF" =~ ^refs/pull/([0-9]+)/ ]]; then
+            pr_number="${BASH_REMATCH[1]}"
+        fi
+
+        # --- Not a PR (e.g. a push to a branch): keep the defaults ---
+        if [ -z "$pr_number" ]; then
+            echo "Not a pull request event, using Regression from ${regression_repo}, branch ${regression_branch}"
+            exit 0
+        fi
+
+        pr_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/${pr_number}"
+        api_path="repos/${GITHUB_REPOSITORY}/pulls/${pr_number}"
+        echo "Triggered by ${pr_url}"
+
+        # --- Look for a Regression PR to use instead of the default ---
+        if [[ "$GITHUB_REPOSITORY" =~ ^[^/]+/Regression$ ]]; then
+            regression_pr_url="$pr_url"
+        else
+            regression_pr_url=$(gh api "$api_path" --jq .body \
+                        | grep -oE '\[ci-depends-on https://github.com/[^/]+/Regression/pull/[0-9]+\]' | head -1 \
+                        | grep -oE 'https://github.com/[^]]+' || true)
+        fi
+
+        if [ -n "$regression_pr_url" ]; then
+            regression_api_path=$(echo "$regression_pr_url" | sed -E 's#https://github.com/([^/]+)/([^/]+)/pull/([0-9]+)#repos/\1/\2/pulls/\3#')
+            regression_repo=$(gh api "$regression_api_path" --jq .head.repo.full_name)
+            regression_branch=$(gh api "$regression_api_path" --jq .head.ref)
+
+            # Override the defaults exported above (the last value written wins)
+            echo "REGRESSION_REPO=${regression_repo}" >> $GITHUB_ENV
+            echo "REGRESSION_BRANCH=${regression_branch}" >> $GITHUB_ENV
+        fi
+        echo "Using Regression from ${regression_repo}, branch ${regression_branch}"
 
     - name: Clone missing Regression plugin
       uses: actions/checkout@v4
-      if: inputs.regression_dir == ''
       with:
-        repository: 'sofa-framework/Regression'
-        ref: 'master'
+        repository: ${{ env.REGRESSION_REPO }}
+        ref: ${{ env.REGRESSION_BRANCH }}
         path: Regression
 
     - name: Setup environement for tests
@@ -141,14 +244,6 @@ runs:
         echo "unit_test_results_path=$OUTPUT_DIR/unit" >> $GITHUB_OUTPUT
         echo "scene_test_results_path=$OUTPUT_DIR/scene" >> $GITHUB_OUTPUT
         echo "regression_test_results_path=$OUTPUT_DIR/regression" >> $GITHUB_OUTPUT
-
-        ##Install Regression release
-        #mkdir -p "${{ runner.temp }}/regression_tmp"
-        #curl --output "${{ runner.temp }}/regression_tmp/${RUNNER_OS}.zip" -L https://github.com/sofa-framework/regression/releases/download/release-master/Regression_test_master_for-SOFA-${{ inputs.sofa_version }}_${RUNNER_OS}.zip
-        #unzip -qq "${{ runner.temp }}/regression_tmp/${RUNNER_OS}.zip" -d "$WORKSPACE_DIR"
-        #mv "$WORKSPACE_DIR/Regression_test_master_for-SOFA-${{ inputs.sofa_version }}_${RUNNER_OS}/bin/*" "$SOFA_ROOT/bin/"
-        chmod +x $SOFA_ROOT/bin/Regression_*
-        echo "REGRESSION_BINARY_DIR=$SOFA_ROOT" >> $GITHUB_ENV
 
         if [[ "$RUNNER_OS" == "Windows" ]]; then
 
@@ -222,15 +317,15 @@ runs:
     - name: Install missing pip packages
       shell: bash
       run: |
-        python3 -m pip install prettytable
+        ${{ inputs.python_exe }} -m pip install prettytable
 
     - name: Launch unit tests
       id: unit-tests-step
       if: always() && inputs.run_unit_tests == 'true'
       shell: bash
       run: |
-        echo "Launching \"${{ inputs.python_exe }} $CI_DIR/scripts/tests/sofa_unit_tests.py --build-dir $BUILD_DIR --results-dir $OUTPUT_DIR/unit -j 2\""
-        ${{ inputs.python_exe }} $CI_DIR/scripts/tests/sofa_unit_tests.py --build-dir "$BUILD_DIR" --results-dir "$OUTPUT_DIR/unit" -j 2
+        echo "Launching \"${{ inputs.python_exe }} $CI_DIR/scripts/tests/sofa_unit_tests.py --build-dir $BUILD_DIR --results-dir $OUTPUT_DIR/unit -j ${{ inputs.nb_parallel_threads }}\""
+        ${{ inputs.python_exe }} $CI_DIR/scripts/tests/sofa_unit_tests.py --build-dir "$BUILD_DIR" --results-dir "$OUTPUT_DIR/unit" -j ${{ inputs.nb_parallel_threads }}
 
         if [[ ! "$(cd "$OUTPUT_DIR/unit" && find . -maxdepth 1 -type f)" == *"summary"* ]]; then
           exit 1
@@ -245,8 +340,8 @@ runs:
       if: always() && inputs.run_scene_tests == 'true'
       shell: bash
       run: |
-        echo "Launching \"${{ inputs.python_exe }} $CI_DIR/scripts/tests/sofa_scene_tests.py --src-dir $SRC_DIR --build-dir $BUILD_DIR --results-dir $OUTPUT_DIR/scene -j 2\""
-        ${{ inputs.python_exe }} $CI_DIR/scripts/tests/sofa_scene_tests.py --src-dir "$SRC_DIR" --build-dir "$BUILD_DIR" --results-dir "$OUTPUT_DIR/scene" -j 2
+        echo "Launching \"${{ inputs.python_exe }} $CI_DIR/scripts/tests/sofa_scene_tests.py --src-dir $SRC_DIR --build-dir $BUILD_DIR --results-dir $OUTPUT_DIR/scene -j ${{ inputs.nb_parallel_threads }}\""
+        ${{ inputs.python_exe }} $CI_DIR/scripts/tests/sofa_scene_tests.py --src-dir "$SRC_DIR" --build-dir "$BUILD_DIR" --results-dir "$OUTPUT_DIR/scene" -j ${{ inputs.nb_parallel_threads }}
 
         if [[ ! "$(cd "$OUTPUT_DIR/scene" && find . -maxdepth 1 -type f)" == *"summary"* ]]; then
           exit 1
@@ -263,8 +358,8 @@ runs:
       shell: bash
       run: |
 
-        echo "Launching \"${{ inputs.python_exe }} $REGRESSION_DIR/SofaRegressionProgram/SofaRegressionProgram.py --input $SRC_DIR  --output-logs-errors $OUTPUT_DIR/regression  -j 2\""
-        ${{ inputs.python_exe }} $REGRESSION_DIR/SofaRegressionProgram/SofaRegressionProgram.py --input "$SRC_DIR"  --output-logs-errors "$OUTPUT_DIR/regression"  -j 2
+        echo "Launching \"${{ inputs.python_exe }} $REGRESSION_DIR/SofaRegressionProgram/SofaRegressionProgram.py --input $SRC_DIR  --output-logs-errors $OUTPUT_DIR/regression  -j ${{ inputs.nb_parallel_threads }}\""
+        ${{ inputs.python_exe }} $REGRESSION_DIR/SofaRegressionProgram/SofaRegressionProgram.py --input "$SRC_DIR"  --output-logs-errors "$OUTPUT_DIR/regression"  -j ${{ inputs.nb_parallel_threads }}
 
         if [[ ! "$(cd "$OUTPUT_DIR/regression" && find . -maxdepth 1 -type f)" == *"summary"* ]]; then
           exit 1
@@ -277,7 +372,7 @@ runs:
 
     - name: Publish tests logs
       id: publish-tests-logs
-      if: always()
+      if: always() && inputs.publish_logs == 'true'
       uses: actions/upload-artifact@v4
       with:
         name: tests-logs-${{ runner.os }}
